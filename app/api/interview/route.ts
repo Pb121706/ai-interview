@@ -9,12 +9,19 @@
 // 後端只要數一數「求職者已經回答幾題」，就知道下一步該做什麼：
 //   - 已回答數 < 總題數 → 請 OpenAI 出下一題
 //   - 已回答數 = 總題數 → 請 OpenAI 打分數、給建議
+//
+// BYOK（Bring Your Own Key）模式：
+// 伺服器「沒有」自己的 OpenAI 金鑰。使用者在網頁的「設定」輸入自己的金鑰，
+// 存在瀏覽器的 localStorage，每次呼叫這支 API 時放在 x-openai-key header 帶過來。
+// 後端只拿它轉呼叫 OpenAI，不儲存、不印出 log。
 // =============================================================================
 
 // 從共用檔案匯入題數上下限與型別（前端 page.tsx 也用同一份，確保兩邊格式一致）
 import {
+  API_KEY_HEADER, // 放使用者金鑰的 header 名稱："x-openai-key"
   MAX_QUESTIONS, // 題數上限（10）
   MIN_QUESTIONS, // 題數下限（1）
+  type ErrorCode, // 錯誤代碼："missing_key" | "invalid_key"
   type ChatMessage, // 一則對話：{ role: "interviewer" | "candidate", content: 文字 }
   type Feedback, // 最終評分結果的格式
   type InterviewResponse, // 這支 API 可能回傳的三種格式：question / feedback / error
@@ -33,6 +40,22 @@ const MODEL = process.env.OPENAI_MODEL || "gpt-4o-mini";
 // 輸入長度上限：避免有人送超長文字，浪費 OpenAI 額度（花的是你的錢）
 const MAX_JD_LENGTH = 5000; // 職缺描述最多 5000 字
 const MAX_MESSAGE_LENGTH = 3000; // 每則對話最多 3000 字
+
+// OpenAI 金鑰的大致格式：以 "sk-" 開頭，後面是英數字、底線或連字號。
+// 只做基本檢查，擋掉明顯打錯的值；真正有沒有效要等 OpenAI 回應才知道
+const API_KEY_PATTERN = /^sk-[A-Za-z0-9_-]{20,300}$/;
+
+// 自訂錯誤類別：除了錯誤訊息，還帶上 HTTP 狀態碼與錯誤代碼，
+// 讓最外層的 catch 知道要回傳什麼給前端
+class ApiError extends Error {
+  constructor(
+    message: string,
+    public status = 500,
+    public code?: ErrorCode,
+  ) {
+    super(message);
+  }
+}
 
 // OpenAI 要求的訊息格式。role 有三種：
 //   system    → 給 AI 的「角色設定與規則」（使用者看不到）
@@ -75,12 +98,13 @@ function isChatMessage(m: unknown): m is ChatMessage {
 // ---------------------------------------------------------------------------
 
 // 把一串訊息送給 OpenAI，取回 AI 的回覆文字。
+// apiKey 是使用者自己的金鑰（BYOK），由前端透過 header 帶來。
 // jsonMode = true 時，會要求 OpenAI「一定要回傳合法的 JSON」（評分時用）。
-async function callOpenAI(messages: OpenAIMessage[], jsonMode = false) {
-  // 從環境變數讀取 API 金鑰（存在 .env.local，只在伺服器端讀得到，瀏覽器看不到）
-  const apiKey = process.env.OPENAI_API_KEY;
-  if (!apiKey) throw new Error("伺服器未設定 OPENAI_API_KEY");
-
+async function callOpenAI(
+  apiKey: string,
+  messages: OpenAIMessage[],
+  jsonMode = false,
+) {
   // 用 fetch 發送 HTTP POST 請求給 OpenAI
   const res = await fetch(OPENAI_URL, {
     method: "POST",
@@ -98,20 +122,38 @@ async function callOpenAI(messages: OpenAIMessage[], jsonMode = false) {
     }),
   });
 
-  // res.ok 代表 HTTP 狀態碼是 2xx（成功）。不成功就記錄錯誤並丟出例外。
-  // 常見錯誤：401 = 金鑰錯誤、429 = 額度用完或請求太頻繁
+  // res.ok 代表 HTTP 狀態碼是 2xx（成功）。不成功就把 OpenAI 的錯誤
+  // 翻譯成使用者看得懂的訊息。因為金鑰是使用者自己的，要清楚告訴他問題出在哪
   if (!res.ok) {
-    const detail = await res.text();
-    // 詳細錯誤只印在伺服器的終端機，不回傳給前端（避免洩漏內部資訊）
-    console.error("OpenAI API error", res.status, detail);
-    throw new Error(`OpenAI API 回應錯誤（${res.status}）`);
+    // 只記錄狀態碼，不記錄內容，避免把任何金鑰相關資訊寫進 log
+    console.error("OpenAI API error", res.status);
+    if (res.status === 401) {
+      // 401：金鑰錯誤、已被撤銷或停用
+      throw new ApiError(
+        "OpenAI API Key 無效或已被停用，請到「設定」重新輸入。",
+        401,
+        "invalid_key",
+      );
+    }
+    if (res.status === 429) {
+      // 429：額度用完（沒儲值）或請求太頻繁
+      throw new ApiError(
+        "OpenAI 額度不足或請求太頻繁，請確認帳戶餘額後再試。",
+        429,
+      );
+    }
+    if (res.status === 403 || res.status === 404) {
+      // 403 / 404：這把金鑰沒有權限使用這個模型
+      throw new ApiError(`你的 API Key 無法使用模型 ${MODEL}。`, 403);
+    }
+    throw new ApiError(`OpenAI API 回應錯誤（${res.status}）`, 502);
   }
 
   // 解析 OpenAI 回傳的 JSON。AI 的回覆文字放在 choices[0].message.content。
   // 「?.」是可選串連：中間任何一層不存在就直接得到 undefined，不會讓程式當掉
   const data = await res.json();
   const content: string | undefined = data.choices?.[0]?.message?.content;
-  if (!content) throw new Error("OpenAI 沒有回傳內容");
+  if (!content) throw new ApiError("OpenAI 沒有回傳內容", 502);
   return content.trim(); // 去掉前後多餘空白
 }
 
@@ -234,6 +276,31 @@ function parseFeedback(raw: string): Feedback {
 //   ]
 // }
 export async function POST(request: Request) {
+  // ===== 步驟 0：取得使用者的 OpenAI API Key（BYOK） =====
+  // 從 header 讀取金鑰，不使用伺服器的環境變數。
+  // 放在 header 而不是 body，是因為金鑰屬於「認證資訊」，和面試內容分開比較清楚
+  const apiKey = request.headers.get(API_KEY_HEADER)?.trim();
+  if (!apiKey) {
+    return json(
+      {
+        type: "error",
+        error: "請先到「設定」輸入你的 OpenAI API Key。",
+        code: "missing_key",
+      },
+      401,
+    );
+  }
+  if (!API_KEY_PATTERN.test(apiKey)) {
+    return json(
+      {
+        type: "error",
+        error: "API Key 格式不正確，應以 sk- 開頭，請到「設定」確認。",
+        code: "invalid_key",
+      },
+      401,
+    );
+  }
+
   // ===== 步驟 1：讀取請求內容 =====
   // 如果前端送來的不是合法 JSON，request.json() 會丟出例外，這裡接住並回傳 400
   let body: unknown;
@@ -303,7 +370,7 @@ export async function POST(request: Request) {
       // 已經回答 0 題 → 出第 1 題；回答 1 題 → 出第 2 題…以此類推
       const questionNumber = answered + 1;
 
-      const content = await callOpenAI([
+      const content = await callOpenAI(apiKey, [
         // 第一則：system 規則（告訴 AI 它是面試官、要出第幾題）
         {
           role: "system",
@@ -327,6 +394,7 @@ export async function POST(request: Request) {
 
     // ----- 情況 B：全部答完（answered === totalQuestions）→ 評分 -----
     const raw = await callOpenAI(
+      apiKey,
       [
         // system 規則：改成「評分用」的 prompt，要求輸出 JSON
         {
@@ -344,9 +412,16 @@ export async function POST(request: Request) {
     // 解析並清理 JSON，回傳評分結果給前端
     return json({ type: "feedback", feedback: parseFeedback(raw) });
   } catch (err) {
-    // 任何錯誤（金鑰沒設、OpenAI 掛掉、JSON 解析失敗…）都會跑到這裡
-    // err 不一定是 Error 物件，所以先確認型別再取訊息
-    const message = err instanceof Error ? err.message : "發生未知錯誤";
-    return json({ type: "error", error: message }, 500);
+    // 任何錯誤（金鑰無效、額度不足、OpenAI 掛掉、JSON 解析失敗…）都會跑到這裡
+    // 自己丟出的 ApiError 帶有狀態碼與錯誤代碼，直接照著回傳
+    if (err instanceof ApiError) {
+      return json(
+        { type: "error", error: err.message, code: err.code },
+        err.status,
+      );
+    }
+    // 其他非預期錯誤（例如網路斷線、JSON.parse 失敗）統一回 500
+    console.error("Unexpected error", err instanceof Error ? err.message : err);
+    return json({ type: "error", error: "發生未預期的錯誤，請稍後再試。" }, 500);
   }
 }

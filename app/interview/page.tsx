@@ -4,13 +4,16 @@ import { useEffect, useRef, useState } from "react";
 import { SiteHeader } from "@/components/SiteHeader";
 import { SiteFooter } from "@/components/SiteFooter";
 import {
+  API_KEY_HEADER,
   DEFAULT_QUESTIONS,
   MAX_QUESTIONS,
   MIN_QUESTIONS,
   type ChatMessage,
+  type ErrorCode,
   type Feedback,
   type InterviewResponse,
 } from "@/lib/interview";
+import { getApiKey, openSettings, useApiKey } from "@/lib/apiKey";
 
 type Stage = "setup" | "interview" | "result";
 
@@ -42,6 +45,8 @@ export default function InterviewPage() {
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [errorCode, setErrorCode] = useState<ErrorCode | undefined>();
+  const apiKey = useApiKey(); // 使用者存在瀏覽器的 OpenAI API Key（BYOK）
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -52,18 +57,32 @@ export default function InterviewPage() {
     window.scrollTo({ top: 0 });
   }, [stage]);
 
+  function showError(message: string, code?: ErrorCode) {
+    setError(message);
+    setErrorCode(code);
+  }
+
   async function requestNext(history: ChatMessage[]) {
     setLoading(true);
-    setError("");
+    showError("");
     try {
       const res = await fetch("/api/interview", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          // BYOK：把使用者自己的金鑰放在 header 帶給後端
+          [API_KEY_HEADER]: getApiKey(),
+        },
         body: JSON.stringify({ jobDescription, totalQuestions, messages: history }),
       });
       const data: InterviewResponse = await res.json();
 
-      if (data.type === "error") throw new Error(data.error);
+      if (data.type === "error") {
+        showError(data.error, data.code);
+        // 金鑰有問題時，直接幫使用者打開設定視窗
+        if (data.code) openSettings();
+        return false;
+      }
       if (data.type === "question") {
         setMessages([...history, { role: "interviewer", content: data.content }]);
         setQuestionNumber(data.questionNumber);
@@ -72,8 +91,8 @@ export default function InterviewPage() {
         setStage("result");
       }
       return true;
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "連線失敗，請稍後再試");
+    } catch {
+      showError("連線失敗，請稍後再試");
       return false;
     } finally {
       setLoading(false);
@@ -82,7 +101,13 @@ export default function InterviewPage() {
 
   async function startInterview() {
     if (!jobDescription.trim()) {
-      setError("請先輸入職缺描述");
+      showError("請先輸入職缺描述");
+      return;
+    }
+    // 還沒設定金鑰：先打開設定視窗，不呼叫 API
+    if (!getApiKey()) {
+      showError("請先設定你的 OpenAI API Key，才能開始面試。", "missing_key");
+      openSettings();
       return;
     }
     setMessages([]);
@@ -114,7 +139,7 @@ export default function InterviewPage() {
     setFeedback(null);
     setQuestionNumber(0);
     setAnswer("");
-    setError("");
+    showError("");
     if (!keepJob) setJobDescription("");
   }
 
@@ -132,7 +157,31 @@ export default function InterviewPage() {
               className="animate-rise mb-6 flex items-start gap-3 rounded-2xl border border-accent/30 bg-accent-soft px-5 py-4 text-sm text-accent-deep"
             >
               <span className="font-mono font-semibold">!</span>
-              <span>{error}</span>
+              <span className="flex-1">{error}</span>
+              {errorCode && (
+                <button
+                  onClick={openSettings}
+                  className="shrink-0 rounded-full bg-accent px-3 py-1 text-xs font-medium text-paper transition-colors hover:bg-accent-deep"
+                >
+                  開啟設定
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* 尚未設定金鑰時的提示（只在設定頁、且沒有其他錯誤訊息時顯示） */}
+          {stage === "setup" && !apiKey && !error && (
+            <div className="animate-rise mb-6 flex flex-wrap items-center gap-3 rounded-2xl border border-line bg-card px-5 py-4 text-sm text-ink-soft">
+              <span className="h-2 w-2 rounded-full bg-accent" />
+              <span className="flex-1">
+                Rehearse 使用你自己的 OpenAI API Key。開始之前，請先完成設定。
+              </span>
+              <button
+                onClick={openSettings}
+                className="rounded-full bg-ink px-4 py-1.5 text-xs font-medium text-paper transition-colors hover:bg-accent"
+              >
+                設定 API Key
+              </button>
             </div>
           )}
 

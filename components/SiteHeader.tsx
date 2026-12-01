@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { SettingsButton } from "./SettingsDialog";
 
 // 品牌標誌：朱紅方塊 + 襯線字 R
 export function Logo() {
@@ -36,22 +37,26 @@ export function SiteHeader({ showCta = true }: { showCta?: boolean }) {
             </Link>
           ))}
         </nav>
-        {showCta ? (
-          <Link
-            href="/interview"
-            className="group inline-flex items-center gap-1.5 rounded-full bg-ink px-4 py-2 text-sm font-medium text-paper transition-colors hover:bg-accent"
-          >
-            開始模擬面試
-            <span className="transition-transform group-hover:translate-x-0.5">→</span>
-          </Link>
-        ) : (
-          <Link
-            href="/"
-            className="text-sm text-ink-soft transition-colors hover:text-accent"
-          >
-            ← 回首頁
-          </Link>
-        )}
+        <div className="flex items-center gap-2 sm:gap-3">
+          <SettingsButton />
+          {showCta ? (
+            <Link
+              href="/interview"
+              className="group inline-flex items-center gap-1.5 rounded-full bg-ink px-4 py-2 text-sm font-medium text-paper transition-colors hover:bg-accent"
+            >
+              <span className="hidden sm:inline">開始模擬面試</span>
+              <span className="sm:hidden">開始</span>
+              <span className="transition-transform group-hover:translate-x-0.5">→</span>
+            </Link>
+          ) : (
+            <Link
+              href="/"
+              className="px-1 text-sm text-ink-soft transition-colors hover:text-accent"
+            >
+              ← 回首頁
+            </Link>
+          )}
+        </div>
       </div>
     </header>
   );

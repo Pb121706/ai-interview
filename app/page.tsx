@@ -44,11 +44,15 @@ const STEPS = [
 const FAQS = [
   {
     q: "需要註冊或登入嗎？",
-    a: "不需要。打開頁面、貼上職缺描述，就能直接開始模擬面試。",
+    a: "不需要。設定好你的 OpenAI API Key、貼上職缺描述，就能直接開始模擬面試。",
   },
   {
-    q: "我的回答會被保存嗎？",
-    a: "本服務不會把你的面試內容存進資料庫。為了產生題目與評分，對話內容會傳送給 OpenAI 處理；關閉或重新整理頁面後，紀錄就會消失。",
+    q: "需要自己的 OpenAI API Key 嗎？",
+    a: "需要。Rehearse 採用 BYOK（自備金鑰）模式：在右上角「設定」貼上你的 OpenAI API Key，使用費用直接計入你自己的 OpenAI 帳戶。",
+  },
+  {
+    q: "我的 API Key 和回答會被保存嗎？",
+    a: "API Key 只存在你自己瀏覽器的 localStorage，每次面試時經由我們的伺服器轉送給 OpenAI，不會被儲存或記錄。面試內容也不會存進資料庫；關閉或重新整理頁面後，紀錄就會消失。",
   },
   {
     q: "支援哪些職缺？",
@@ -97,7 +101,7 @@ export default function LandingPage() {
                 </Link>
               </div>
               <p className="mt-6 font-mono text-xs text-muted">
-                免註冊 · 任何職缺 · 1–10 題自訂
+                免註冊 · 自備 OpenAI Key · 1–10 題自訂
               </p>
             </div>
 

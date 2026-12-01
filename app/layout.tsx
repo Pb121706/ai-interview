@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono, Instrument_Serif, Noto_Serif_TC } from "next/font/google";
 import "./globals.css";
+import { SettingsDialog } from "@/components/SettingsDialog";
 
 // 內文字體（英文）
 const geistSans = Geist({
@@ -40,7 +41,11 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       lang="zh-Hant"
       className={`${geistSans.variable} ${geistMono.variable} ${instrumentSerif.variable} ${notoSerifTC.variable} h-full antialiased`}
     >
-      <body className="flex min-h-full flex-col">{children}</body>
+      <body className="flex min-h-full flex-col">
+        {children}
+        {/* BYOK 設定視窗：整站共用一個，由 openSettings() 打開 */}
+        <SettingsDialog />
+      </body>
     </html>
   );
 }
